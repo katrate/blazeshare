@@ -16,16 +16,12 @@ const PORT = process.env.PORT || 3000;
 app.use(express.static(path.join(__dirname, 'dist')));
 app.use(express.static(path.join(__dirname, 'public')));
 
-// Maximum total bytes per room session (server-side enforcement)
-const MAX_ROOM_BYTES = 2 * 1024 * 1024 * 1024; // 2GB
-
 const MAX_RECEIVERS_PER_ROOM = 20;
 
 // ---------- In-memory room state ----------
 // rooms: Map<roomCode, {
 //   senderId: socketId | null,
 //   receiverIds: Set<socketId>,
-//   totalBytesReceived: number,
 //   files: Map<fileId, { ... }>
 // }>
 
@@ -41,7 +37,6 @@ function getRoom(code) {
     rooms.set(key, {
       senderId: null,
       receiverIds: new Set(),
-      totalBytesReceived: 0,
       files: new Map(),
       texts: new Map(),
       createdAt: Date.now(),
@@ -146,17 +141,6 @@ io.on('connection', (socket) => {
     const file = room.files.get(fileId);
     if (!file || file.completed) return;
 
-    // Server-side size enforcement
-    room.totalBytesReceived += data.length;
-    if (room.totalBytesReceived > MAX_ROOM_BYTES) {
-      // Clean up and notify both parties
-      for (const [, f] of room.files) f.chunks = [];
-      room.files.clear();
-      io.to(room.senderId).emit('error-message', { message: 'Upload limit exceeded (2GB)' });
-      emitToReceivers(room, 'error-message', { message: 'Upload limit exceeded by sender' });
-      return;
-    }
-
     // Store chunk
     file.chunks[chunkIndex] = Buffer.from(data);
     file.receivedChunks++;
@@ -248,7 +232,6 @@ io.on('connection', (socket) => {
         emitToReceivers(room, 'sender-disconnected');
         // Clean up all file buffers and reset
         for (const [, file] of room.files) file.chunks = [];
-        room.totalBytesReceived = 0;
         room.texts = new Map();
         room.senderId = null;
         changed = true;

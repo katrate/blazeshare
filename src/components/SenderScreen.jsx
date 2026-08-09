@@ -4,7 +4,6 @@ import FileItem, { formatSize } from './FileItem'
 import './SenderScreen.css'
 
 const CHUNK_SIZE = 64 * 1024
-const MAX_SIZE = 2 * 1024 * 1024 * 1024
 
 // ---- Folder traversal via DataTransferItem (drag-and-drop) ----
 async function traverseEntry(entry, zip, zipRoot, onFileProgress) {
@@ -132,7 +131,7 @@ export default function SenderScreen({ socket, roomCode, receiverCount, showToas
 
   const addFile = useCallback((file) => {
     const id = crypto.randomUUID?.() || Date.now().toString(36) + Math.random().toString(36).slice(2)
-    const totalChunks = Math.ceil(file.size / CHUNK_SIZE)
+    const totalChunks = Math.max(1, Math.ceil(file.size / CHUNK_SIZE))
 
     const fileEntry = {
       id, file, fileName: file.name, fileType: file.type, fileSize: file.size,
@@ -170,27 +169,15 @@ export default function SenderScreen({ socket, roomCode, receiverCount, showToas
   }, [socket, roomCode])
 
   const handleFiles = useCallback((fileList) => {
-    let totalSize = 0
-    const items = []
-    for (const f of fileList) {
-      totalSize += f.size
-      items.push(f)
-    }
-    if (totalSize > MAX_SIZE) { showToast('Total exceeds 2GB limit', 'error'); return }
-    for (const f of items) addFile(f)
-  }, [addFile, showToast])
+    for (const f of fileList) addFile(f)
+  }, [addFile])
 
   // ---- Folder input handler ----
   const handleFolderInput = useCallback(async (e) => {
     const files = e.target.files
     e.target.value = ''
-    if (!files || files.length === 0) return
-
-    // Check size of all files individually
-    let totalSum = 0
-    for (const f of files) totalSum += f.size
-    if (totalSum > MAX_SIZE) {
-      showToast('Folder exceeds 2GB limit', 'error')
+    if (!files || files.length === 0) {
+      showToast('Nothing found in that folder', 'error')
       return
     }
 
@@ -237,6 +224,8 @@ export default function SenderScreen({ socket, roomCode, receiverCount, showToas
         if (zipFile) {
           addFile(zipFile)
           showToast(`📁 ${zipFile.name.replace('.zip', '')} added as zip`, 'success')
+        } else if (standaloneFiles.length === 0) {
+          showToast('Folder is empty', 'info')
         }
 
         // Add standalone files separately
@@ -281,12 +270,18 @@ export default function SenderScreen({ socket, roomCode, receiverCount, showToas
         <div className="drop-zone" onDrop={handleDrop} onDragOver={e => e.preventDefault()}>
           <div className="drop-icon">📁</div>
           <p className="drop-text">Drop files or folders, or <strong>browse</strong></p>
-          <p className="drop-hint">Up to 2GB total · folders shared as single zip</p>
+          <p className="drop-hint">No size limit · folders shared as single zip</p>
           <div className="browse-buttons">
             <button className="browse-btn" onClick={() => fileInputRef.current?.click()}>
               📄 Select Files
             </button>
-            <button className="browse-btn folder-btn" onClick={() => folderInputRef.current?.click()}>
+            <button className="browse-btn folder-btn" onClick={() => {
+              if (!folderInputRef.current?.webkitdirectory) {
+                showToast('Folder selection not supported — drag & drop the folder instead', 'error')
+                return
+              }
+              folderInputRef.current.click()
+            }}>
               📂 Select Folder
             </button>
           </div>
