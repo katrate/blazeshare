@@ -59,6 +59,21 @@ export default function App() {
     socket.on('file-cancelled', (data) => {
       receiverRef.current?.handleFileCancelled?.(data)
     })
+    socket.on('folder-meta', (data) => {
+      receiverRef.current?.handleFolderMeta?.(data)
+    })
+    socket.on('folder-file-meta', (data) => {
+      receiverRef.current?.handleFolderFileMeta?.(data)
+    })
+    socket.on('folder-file-chunk', (data) => {
+      receiverRef.current?.handleFolderFileChunk?.(data)
+    })
+    socket.on('folder-done', (data) => {
+      receiverRef.current?.handleFolderDone?.(data)
+    })
+    socket.on('folder-cancelled', (data) => {
+      receiverRef.current?.handleFolderCancelled?.(data)
+    })
     socket.on('receive-text', (data) => {
       receiverRef.current?.handleReceiveText?.(data)
     })
@@ -73,6 +88,11 @@ export default function App() {
       socket.off('file-meta')
       socket.off('file-chunk')
       socket.off('file-cancelled')
+      socket.off('folder-meta')
+      socket.off('folder-file-meta')
+      socket.off('folder-file-chunk')
+      socket.off('folder-done')
+      socket.off('folder-cancelled')
       socket.off('receive-text')
     }
   }, [socket, showToast])

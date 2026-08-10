@@ -38,6 +38,7 @@ function getRoom(code) {
       senderId: null,
       receiverIds: new Set(),
       files: new Map(),
+      folders: new Map(),
       texts: new Map(),
       createdAt: Date.now(),
     });
@@ -155,6 +156,99 @@ io.on('connection', (socket) => {
     }
   });
 
+  // ---- SENDER STARTS FOLDER TRANSFER ----
+  socket.on('folder-meta', ({ room: roomCode, folderId, folderName, fileCount, totalSize }) => {
+    const key = roomCode.toUpperCase();
+    const room = rooms.get(key);
+    if (!room || room.senderId !== socket.id) return;
+
+    room.folders.set(folderId, {
+      folderName,
+      fileCount,
+      totalSize,
+      files: new Map(),
+      completedFiles: 0,
+      completed: false,
+      downloaded: false,
+    });
+
+    emitToReceivers(room, 'folder-meta', { folderId, folderName, fileCount, totalSize });
+    console.log(`  -> Folder meta: ${folderName} (${fileCount} files) in room ${key}`);
+  });
+
+  // ---- SENDER UPLOADS MEMBER FILE META ----
+  socket.on('folder-file-meta', ({ room: roomCode, folderId, fileId, path, size, totalChunks }) => {
+    const key = roomCode.toUpperCase();
+    const room = rooms.get(key);
+    if (!room || room.senderId !== socket.id) return;
+
+    const folder = room.folders.get(folderId);
+    if (!folder || folder.completed) return;
+
+    folder.files.set(fileId, {
+      path,
+      size,
+      chunks: [],
+      receivedChunks: 0,
+      totalChunks,
+      completed: false,
+    });
+
+    emitToReceivers(room, 'folder-file-meta', { folderId, fileId, path, size, totalChunks });
+  });
+
+  // ---- SENDER UPLOADS MEMBER FILE CHUNK ----
+  socket.on('folder-file-chunk', ({ room: roomCode, folderId, fileId, chunkIndex, data }) => {
+    const key = roomCode.toUpperCase();
+    const room = rooms.get(key);
+    if (!room || room.senderId !== socket.id) return;
+
+    const folder = room.folders.get(folderId);
+    if (!folder || folder.completed) return;
+    const file = folder.files.get(fileId);
+    if (!file || file.completed) return;
+
+    file.chunks[chunkIndex] = Buffer.from(data);
+    file.receivedChunks++;
+
+    emitToReceivers(room, 'folder-file-chunk', { folderId, fileId, chunkIndex, data });
+
+    if (file.receivedChunks >= file.totalChunks) {
+      file.completed = true;
+      folder.completedFiles++;
+      if (folder.completedFiles >= folder.fileCount) {
+        folder.completed = true;
+        console.log(`  -> Folder ${folder.folderName} complete in room ${key}`);
+      }
+    }
+  });
+
+  // ---- SENDER FINISHED SENDING FOLDER ----
+  socket.on('folder-done', ({ room: roomCode, folderId }) => {
+    const key = roomCode.toUpperCase();
+    const room = rooms.get(key);
+    if (!room || room.senderId !== socket.id) return;
+
+    const folder = room.folders.get(folderId);
+    if (folder) folder.completed = true;
+    emitToReceivers(room, 'folder-done', { folderId });
+  });
+
+  // ---- RECEIVER DOWNLOADED FOLDER ----
+  socket.on('folder-downloaded', ({ room: roomCode, folderId }) => {
+    const key = roomCode.toUpperCase();
+    const room = rooms.get(key);
+    if (!room || !room.receiverIds.has(socket.id)) return;
+
+    const folder = room.folders.get(folderId);
+    if (folder) {
+      folder.downloaded = true;
+      // Clear buffers to free memory
+      for (const [, file] of folder.files) file.chunks = [];
+      console.log(`  -> Folder ${folderId} downloaded by ${socket.id}, memory cleared`);
+    }
+  });
+
   // ---- RECEIVER DOWNLOADED FILE ----
   socket.on('file-downloaded', ({ room: roomCode, fileId }) => {
     const key = roomCode.toUpperCase();
@@ -216,8 +310,16 @@ io.on('connection', (socket) => {
     if (file) {
       file.chunks = [];
       room.files.delete(fileId);
+      emitToReceivers(room, 'file-cancelled', { fileId });
+      return;
     }
-    emitToReceivers(room, 'file-cancelled', { fileId });
+
+    const folder = room.folders.get(fileId);
+    if (folder) {
+      for (const [, f] of folder.files) f.chunks = [];
+      room.folders.delete(fileId);
+      emitToReceivers(room, 'folder-cancelled', { folderId: fileId });
+    }
   });
 
   // ---- DISCONNECT ----
@@ -232,6 +334,10 @@ io.on('connection', (socket) => {
         emitToReceivers(room, 'sender-disconnected');
         // Clean up all file buffers and reset
         for (const [, file] of room.files) file.chunks = [];
+        for (const [, folder] of room.folders) {
+          for (const [, file] of folder.files) file.chunks = [];
+        }
+        room.folders = new Map();
         room.texts = new Map();
         room.senderId = null;
         changed = true;

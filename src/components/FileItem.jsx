@@ -27,9 +27,13 @@ export function formatSize(bytes) {
 }
 
 export default function FileItem({ file, onDownload, onRemove, isReceiver }) {
-  const pct = file.totalChunks ? Math.round((file.receivedChunks / file.totalChunks) * 100) : 0
+  const isFolder = !!file.isFolder
+  const bytesDone = file.bytesDone ?? file.receivedBytes ?? 0
+  const pct = isFolder
+    ? (file.fileSize ? Math.round((bytesDone / file.fileSize) * 100) : 100)
+    : (file.totalChunks ? Math.round((file.receivedChunks / file.totalChunks) * 100) : 0)
 
-  const icon = file.isZippedFolder ? '📦' : getIcon(file.fileType, file.fileName)
+  const icon = isFolder ? '📁' : file.isZippedFolder ? '📦' : getIcon(file.fileType, file.fileName)
 
   return (
     <div className={`file-item ${file.justArrived ? 'just-arrived' : ''}`}>
@@ -40,8 +44,13 @@ export default function FileItem({ file, onDownload, onRemove, isReceiver }) {
         </div>
         <div className="file-meta">
           {file.status || formatSize(file.fileSize)}
+          {isFolder && (
+            <span className="file-path">
+              {' '}· {file.fileCount} files
+            </span>
+          )}
         </div>
-        {file.totalChunks > 0 && pct < 100 && (
+        {pct > 0 && pct < 100 && (isFolder || file.totalChunks > 0) && (
           <div className="progress-bar">
             <div className="progress-fill" style={{ width: pct + '%' }} />
           </div>
@@ -49,7 +58,9 @@ export default function FileItem({ file, onDownload, onRemove, isReceiver }) {
       </div>
       <div className="file-actions">
         {isReceiver && file.ready && (
-          <button className="btn-download" onClick={() => onDownload?.(file)}>⬇️ Download</button>
+          <button className="btn-download" onClick={() => onDownload?.(file)}>
+            {isFolder ? '⬇️ Save Folder' : '⬇️ Download'}
+          </button>
         )}
         {!isReceiver && (
           <button className="btn-remove" onClick={() => onRemove?.(file)}>✕</button>

@@ -47,6 +47,14 @@
 .empty-icon { font-size: 28px; margin-bottom: 8px; opacity: 0.5; }
 .empty-text { font-size: 13px; color: var(--text-secondary); }
 
+.text-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 320px;
+  overflow-y: auto;
+}
+
 .text-card {
   background: var(--bg-surface);
   border: 1px solid var(--accent);

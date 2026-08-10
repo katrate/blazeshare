@@ -53,10 +53,11 @@
 .drop-hint { font-size: 11px; color: var(--text-muted); margin-bottom: 8px; }
 
 .browse-buttons {
+  position: relative;
   display: flex;
-  justify-content: center;
-  gap: 8px;
-  flex-wrap: wrap;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
 }
 
 .browse-btn {
@@ -76,16 +77,39 @@
   background: var(--accent-subtle);
 }
 
-.folder-btn {
-  background: rgba(194, 65, 12, 0.08);
-  border-color: rgba(194, 65, 12, 0.2);
+.upload-btn {
+  padding: 9px 20px;
+  font-size: 13px;
+  font-weight: 600;
+  background: var(--accent);
+  border: 1px solid var(--accent);
+  color: #fff;
+  border-radius: var(--radius-xs);
 }
 
-.folder-btn:hover {
-  background: rgba(194, 65, 12, 0.15);
+.upload-btn:hover {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #fff;
+  filter: brightness(1.12);
 }
 
-.folder-btn .icon { display: inline; }
+.folder-link {
+  display: block;
+  margin: 6px auto 0;
+  background: none;
+  border: none;
+  font-size: 11.5px;
+  color: var(--text-muted);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  cursor: pointer;
+  transition: all var(--transition);
+}
+
+.folder-link:hover {
+  color: var(--accent-light);
+}
 
 /* Zipping progress overlay */
 .zipping-overlay {
@@ -169,6 +193,24 @@
   border-radius: var(--radius-full);
   transition: width 0.35s ease;
   box-shadow: 0 0 8px rgba(96, 165, 250, 0.3);
+}
+
+.zipping-cancel-btn {
+  margin-top: 4px;
+  padding: 7px 18px;
+  font-size: 12px;
+  font-weight: 600;
+  background: var(--red-bg);
+  border: 1px solid transparent;
+  border-radius: var(--radius-xs);
+  color: var(--red);
+  cursor: pointer;
+  transition: all var(--transition);
+}
+
+.zipping-cancel-btn:hover {
+  background: rgba(220, 38, 38, 0.2);
+  border-color: rgba(220, 38, 38, 0.3);
 }
 
 /* File list */

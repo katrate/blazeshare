@@ -1,142 +1,55 @@
 import { useState, useRef, useCallback } from 'react'
-import JSZip from 'jszip'
-import FileItem, { formatSize } from './FileItem'
+import FileItem from './FileItem'
 import './SenderScreen.css'
 
 const CHUNK_SIZE = 64 * 1024
 
-// ---- Folder traversal via DataTransferItem (drag-and-drop) ----
-async function traverseEntry(entry, zip, zipRoot, onFileProgress) {
+// ---- Fast metadata enumeration (no file contents are read here) ----
+async function enumerateEntry(entry, root, out, isCancelled) {
+  if (isCancelled?.()) return
   if (entry.isFile) {
     const file = await new Promise((resolve, reject) => entry.file(resolve, reject))
-    const relative = zipRoot ? zipRoot + '/' + entry.name : entry.name
-    const buffer = await file.arrayBuffer()
-    zip.file(relative, buffer)
-    onFileProgress?.()
+    out.push({ path: root ? root + '/' + entry.name : entry.name, file })
   } else if (entry.isDirectory) {
     const dirReader = entry.createReader()
     let entries
     do {
       entries = await new Promise((resolve) => dirReader.readEntries(resolve))
       for (const child of entries) {
-        const childPath = zipRoot ? zipRoot + '/' + entry.name : entry.name
-        await traverseEntry(child, zip, childPath, onFileProgress)
+        if (isCancelled?.()) return
+        await enumerateEntry(child, root ? root + '/' + entry.name : entry.name, out, isCancelled)
       }
     } while (entries.length > 0)
   }
 }
 
-// Zip items from drag-and-drop DataTransferItemList
-async function zipDraggedItems(items, onProgress) {
-  const zip = new JSZip()
-  const standaloneFiles = []
-  let folderName = 'folder'
-  let fileCount = 0
-
-  const itemsArray = Array.from(items)
-  for (const item of itemsArray) {
-    const entry = item.webkitGetAsEntry?.()
-    if (!entry) {
-      const file = item.getAsFile?.()
-      if (file) standaloneFiles.push(file)
-      continue
-    }
-
-    if (entry.isDirectory) {
-      folderName = entry.name
-      const dirReader = entry.createReader()
-      let entries
-      do {
-        entries = await new Promise((resolve) => dirReader.readEntries(resolve))
-        for (const child of entries) {
-          await traverseEntry(child, zip, entry.name, () => {
-            fileCount++
-            onProgress?.({
-              phase: 'reading',
-              percent: 8,
-              label: `Reading file ${fileCount}...`,
-            })
-          })
-        }
-      } while (entries.length > 0)
-    } else {
-      const file = await new Promise((resolve, reject) => entry.file(resolve, reject))
-      standaloneFiles.push(file)
-    }
-  }
-
-  // Generate zip if we have folder contents
-  const zipKeys = Object.keys(zip.files).filter(k => !zip.files[k].dir)
-  let zipFile = null
-  if (zipKeys.length > 0) {
-    onProgress?.({ phase: 'compressing', percent: 15, label: 'Compressing...' })
-    const zipBlob = await zip.generateAsync(
-      { type: 'blob' },
-      (meta) => onProgress?.({
-        phase: 'compressing',
-        percent: Math.round(15 + meta.percent * 0.85),
-        label: `Compressing ${Math.round(meta.percent)}%`,
-      })
-    )
-    zipFile = new File([zipBlob], folderName + '.zip', { type: 'application/zip' })
-    zipFile._isZippedFolder = true
-  }
-
-  return { zipFile, standaloneFiles }
-}
-
-// Zip files from a FileList (e.g. webkitdirectory input) using webkitRelativePath
-async function zipFileListFiles(fileList, onProgress) {
-  const files = Array.from(fileList)
-  if (files.length === 0) return null
-
-  const firstPath = files[0].webkitRelativePath || files[0].name
-  const folderName = firstPath.split('/')[0] || 'folder'
-
-  const zip = new JSZip()
-  for (let i = 0; i < files.length; i++) {
-    const file = files[i]
-    const path = file.webkitRelativePath || file.name
-    const buffer = await file.arrayBuffer()
-    zip.file(path, buffer)
-    onProgress?.({
-      phase: 'reading',
-      percent: Math.round(((i + 1) / files.length) * 20),
-      label: `Reading files (${i + 1}/${files.length})`,
-    })
-  }
-
-  onProgress?.({ phase: 'compressing', percent: 20, label: 'Compressing...' })
-  const zipBlob = await zip.generateAsync(
-    { type: 'blob' },
-    (meta) => onProgress?.({
-      phase: 'compressing',
-      percent: Math.round(20 + meta.percent * 0.8),
-      label: `Compressing ${Math.round(meta.percent)}%`,
-    })
-  )
-  const zipFile = new File([zipBlob], folderName + '.zip', { type: 'application/zip' })
-  zipFile._isZippedFolder = true
-  return zipFile
+function genId() {
+  return crypto.randomUUID?.() || Date.now().toString(36) + Math.random().toString(36).slice(2)
 }
 
 export default function SenderScreen({ socket, roomCode, receiverCount, showToast }) {
   const [files, setFiles] = useState([])
   const [text, setText] = useState('')
   const [sentTexts, setSentTexts] = useState([])
-  const [zipping, setZipping] = useState(null)
+  const [preparing, setPreparing] = useState(null)
   const fileInputRef = useRef(null)
   const folderInputRef = useRef(null)
   const chunkReaders = useRef(new Map())
+  const lastFolderUpdate = useRef(0)
+  const scanCancelRef = useRef(false)
+
+  const cancelScan = useCallback(() => {
+    scanCancelRef.current = true
+    setPreparing(null)
+  }, [])
 
   const addFile = useCallback((file) => {
-    const id = crypto.randomUUID?.() || Date.now().toString(36) + Math.random().toString(36).slice(2)
+    const id = genId()
     const totalChunks = Math.max(1, Math.ceil(file.size / CHUNK_SIZE))
 
     const fileEntry = {
       id, file, fileName: file.name, fileType: file.type, fileSize: file.size,
       totalChunks, receivedChunks: 0, status: 'Sending...',
-      isZippedFolder: !!file._isZippedFolder,
     }
     setFiles(prev => [...prev, fileEntry])
 
@@ -172,7 +85,137 @@ export default function SenderScreen({ socket, roomCode, receiverCount, showToas
     for (const f of fileList) addFile(f)
   }, [addFile])
 
-  // ---- Folder input handler ----
+  // ---- Stream a folder: show it instantly, then send each file sequentially ----
+  const startFolderTransfer = useCallback(async (members, folderName) => {
+    if (!members?.length) return
+
+    const folderId = genId()
+    const fileCount = members.length
+    const totalSize = members.reduce((sum, m) => sum + (m.file?.size || 0), 0)
+
+    // Appear in the list immediately — no zipping, no content reads upfront
+    setFiles(prev => [...prev, {
+      id: folderId, fileName: folderName, fileCount, fileSize: totalSize,
+      isFolder: true, bytesDone: 0, filesDone: 0, status: 'Waiting to send...',
+    }])
+
+    socket.emit('folder-meta', { room: roomCode, folderId, folderName, fileCount, totalSize })
+
+    let cancelled = false
+    chunkReaders.current.set(folderId, () => { cancelled = true })
+
+    let bytesDone = 0
+    let filesDone = 0
+
+    const update = (extraBytes = 0, final = false) => {
+      if (!final && Date.now() - lastFolderUpdate.current < 150) return
+      lastFolderUpdate.current = Date.now()
+      const bytes = Math.min(totalSize, bytesDone + extraBytes)
+      const pct = totalSize ? Math.round((bytes / totalSize) * 100) : 100
+      setFiles(prev => prev.map(f => f.id === folderId ? {
+        ...f,
+        bytesDone: Math.max(f.bytesDone || 0, bytes),
+        filesDone,
+        status: final ? '✅ Sent' : `Sending (${filesDone}/${fileCount}) ${Math.min(pct, 100)}%`,
+      } : f))
+    }
+
+    const sendFile = (member) => new Promise((resolve) => {
+      const file = member.file
+      const fileId = genId()
+      const size = file?.size || 0
+      const totalChunks = Math.max(0, Math.ceil(size / CHUNK_SIZE))
+
+      socket.emit('folder-file-meta', { room: roomCode, folderId, fileId, path: member.path, size, totalChunks })
+
+      if (totalChunks === 0) {
+        resolve()
+        return
+      }
+
+      let offset = 0, chunkIndex = 0
+      const reader = new FileReader()
+      const next = () => {
+        if (cancelled) return resolve()
+        const slice = file.slice(offset, offset + CHUNK_SIZE)
+        reader.onload = (e) => {
+          if (cancelled) return resolve()
+          socket.emit('folder-file-chunk', { room: roomCode, folderId, fileId, chunkIndex, data: e.target.result })
+          chunkIndex++
+          offset += CHUNK_SIZE
+          update(offset)
+          if (offset < size) next()
+          else resolve()
+        }
+        reader.readAsArrayBuffer(slice)
+      }
+      next()
+    })
+
+    for (let i = 0; i < members.length; i++) {
+      if (cancelled) break
+      await sendFile(members[i])
+      bytesDone += members[i].file?.size || 0
+      filesDone++
+      update()
+    }
+
+    if (cancelled) {
+      setFiles(prev => prev.map(f => f.id === folderId ? { ...f, status: '❌ Cancelled' } : f))
+    } else {
+      socket.emit('folder-done', { room: roomCode, folderId })
+      update(0, true)
+    }
+    chunkReaders.current.delete(folderId)
+  }, [socket, roomCode])
+
+  // ---- Folder picker (File System Access API, with webkitdirectory fallback) ----
+  const pickFolder = useCallback(async () => {
+    const collectHandleFiles = async (handle, isCancelled) => {
+      const collected = []
+      const walk = async (dir, root) => {
+        for await (const entry of dir.values()) {
+          if (isCancelled?.()) return
+          if (entry.kind === 'file') {
+            const file = await entry.getFile()
+            Object.defineProperty(file, 'webkitRelativePath', {
+              value: root ? root + '/' + entry.name : entry.name,
+            })
+            collected.push(file)
+          } else if (entry.kind === 'directory') {
+            await walk(entry, root ? root + '/' + entry.name : entry.name)
+          }
+        }
+      }
+      await walk(handle, handle.name)
+      return collected
+    }
+
+    if (window.showDirectoryPicker) {
+      try {
+        const handle = await window.showDirectoryPicker()
+        scanCancelRef.current = false
+        setPreparing({ percent: null, label: 'Scanning folder...', cancellable: true })
+        const files = await collectHandleFiles(handle, () => scanCancelRef.current)
+        if (scanCancelRef.current) return
+        if (files.length === 0) { showToast('Folder is empty', 'info'); return }
+        await startFolderTransfer(
+          files.map(f => ({ path: f.webkitRelativePath || f.name, file: f })),
+          handle.name
+        )
+        showToast(`📁 ${handle.name} added — streaming files`, 'success')
+      } catch (err) {
+        if (err?.name === 'AbortError' || scanCancelRef.current) return
+        showToast('Failed to read folder', 'error')
+      } finally {
+        setPreparing(null)
+      }
+      return
+    }
+    folderInputRef.current?.click()
+  }, [startFolderTransfer, showToast])
+
+  // ---- Folder input handler (webkitdirectory fallback) ----
   const handleFolderInput = useCallback(async (e) => {
     const files = e.target.files
     e.target.value = ''
@@ -181,31 +224,26 @@ export default function SenderScreen({ socket, roomCode, receiverCount, showToas
       return
     }
 
-    setZipping({ percent: 0, label: 'Reading files...' })
+    setPreparing({ percent: null, label: 'Setting up folder...' })
     try {
-      const zipFile = await zipFileListFiles(files, (p) => {
-        setZipping({ percent: p.percent, label: p.label })
-      })
-      if (!zipFile) {
-        showToast('Folder is empty', 'info')
-        return
-      }
-
-      addFile(zipFile)
-      showToast(`📁 ${zipFile.name.replace('.zip', '')} added as zip`, 'success')
+      const firstPath = files[0].webkitRelativePath || files[0].name
+      const folderName = firstPath.split('/')[0] || 'folder'
+      const members = Array.from(files).map(f => ({ path: f.webkitRelativePath || f.name, file: f }))
+      await startFolderTransfer(members, folderName)
+      showToast(`📁 ${folderName} added — streaming files`, 'success')
     } catch (err) {
-      showToast('Failed to zip folder', 'error')
+      showToast('Failed to read folder', 'error')
     } finally {
-      setZipping(null)
+      setPreparing(null)
     }
-  }, [addFile, showToast])
+  }, [startFolderTransfer, showToast])
 
   // ---- Drag-and-drop handler ----
   const handleDrop = useCallback(async (e) => {
     e.preventDefault()
     if (!e.dataTransfer.items?.length) return
 
-    // Check if any item is a directory
+    // Quick metadata-only check for a directory
     let hasFolder = false
     const dropItems = Array.from(e.dataTransfer.items)
     for (const item of dropItems) {
@@ -213,36 +251,48 @@ export default function SenderScreen({ socket, roomCode, receiverCount, showToas
       if (entry?.isDirectory) { hasFolder = true; break }
     }
 
-    if (hasFolder) {
-      setZipping({ percent: 0, label: 'Preparing folder...' })
-      try {
-        const { zipFile, standaloneFiles } = await zipDraggedItems(dropItems, (p) => {
-          setZipping({ percent: p.percent, label: p.label })
-        })
-
-        // Add the zipped folder
-        if (zipFile) {
-          addFile(zipFile)
-          showToast(`📁 ${zipFile.name.replace('.zip', '')} added as zip`, 'success')
-        } else if (standaloneFiles.length === 0) {
-          showToast('Folder is empty', 'info')
-        }
-
-        // Add standalone files separately
-        if (standaloneFiles.length > 0) {
-          handleFiles(standaloneFiles)
-        }
-      } catch (err) {
-        showToast('Failed to process dropped items', 'error')
-      } finally {
-        setZipping(null)
-      }
+    if (!hasFolder) {
+      if (e.dataTransfer.files.length) handleFiles(e.dataTransfer.files)
       return
     }
 
-    // No folders — pass through as regular files
-    if (e.dataTransfer.files.length) handleFiles(e.dataTransfer.files)
-  }, [addFile, showToast, handleFiles])
+    scanCancelRef.current = false
+    setPreparing({ percent: null, label: 'Scanning dropped items...', cancellable: true })
+    try {
+      const members = []
+      const standaloneFiles = []
+      for (const item of dropItems) {
+        if (scanCancelRef.current) return
+        const entry = item.webkitGetAsEntry?.()
+        if (!entry) {
+          const file = item.getAsFile?.()
+          if (file) standaloneFiles.push(file)
+          continue
+        }
+        if (entry.isDirectory) {
+          await enumerateEntry(entry, null, members, () => scanCancelRef.current)
+        } else {
+          const file = await new Promise((resolve, reject) => entry.file(resolve, reject))
+          standaloneFiles.push(file)
+        }
+      }
+      if (scanCancelRef.current) return
+
+      if (members.length > 0) {
+        const folderName = members[0].path.split('/')[0] || 'folder'
+        await startFolderTransfer(members, folderName)
+        showToast(`📁 ${folderName} added — streaming files`, 'success')
+      }
+      if (standaloneFiles.length > 0) {
+        handleFiles(standaloneFiles)
+      }
+    } catch (err) {
+      if (scanCancelRef.current) return
+      showToast('Failed to process dropped items', 'error')
+    } finally {
+      setPreparing(null)
+    }
+  }, [handleFiles, startFolderTransfer, showToast])
 
   const removeFile = useCallback((file) => {
     socket.emit('cancel-file', { room: roomCode, fileId: file.id })
@@ -260,8 +310,8 @@ export default function SenderScreen({ socket, roomCode, receiverCount, showToas
     setText('')
   }
 
-  const folderFiles = files.filter(f => f.isZippedFolder)
-  const regularFiles = files.filter(f => !f.isZippedFolder)
+  const folderFiles = files.filter(f => f.isFolder)
+  const regularFiles = files.filter(f => !f.isFolder)
 
   return (
     <div className="sender">
@@ -270,19 +320,13 @@ export default function SenderScreen({ socket, roomCode, receiverCount, showToas
         <div className="drop-zone" onDrop={handleDrop} onDragOver={e => e.preventDefault()}>
           <div className="drop-icon">📁</div>
           <p className="drop-text">Drop files or folders, or <strong>browse</strong></p>
-          <p className="drop-hint">No size limit · folders shared as single zip</p>
+          <p className="drop-hint">No size limit · folders streamed file-by-file</p>
           <div className="browse-buttons">
-            <button className="browse-btn" onClick={() => fileInputRef.current?.click()}>
-              📄 Select Files
+            <button className="browse-btn upload-btn" onClick={() => fileInputRef.current?.click()}>
+              ⬆️ Upload Anything
             </button>
-            <button className="browse-btn folder-btn" onClick={() => {
-              if (!folderInputRef.current?.webkitdirectory) {
-                showToast('Folder selection not supported — drag & drop the folder instead', 'error')
-                return
-              }
-              folderInputRef.current.click()
-            }}>
-              📂 Select Folder
+            <button className="folder-link" onClick={pickFolder}>
+              📁 or choose a folder
             </button>
           </div>
           <input ref={fileInputRef} type="file" multiple hidden
@@ -292,8 +336,8 @@ export default function SenderScreen({ socket, roomCode, receiverCount, showToas
             onChange={handleFolderInput} />
         </div>
 
-        {/* Zipping overlay */}
-        {zipping && (
+        {/* Preparing overlay (scanning only — no zipping) */}
+        {preparing && (
           <div className="zipping-overlay">
             <div className="zipping-card">
               <div className="zipping-spinner">
@@ -301,20 +345,25 @@ export default function SenderScreen({ socket, roomCode, receiverCount, showToas
                   <circle className="zipping-spinner-bg" cx="25" cy="25" r="20" fill="none" strokeWidth="4" />
                   <circle className="zipping-spinner-arc" cx="25" cy="25" r="20" fill="none" strokeWidth="4"
                     strokeDasharray={2 * Math.PI * 20}
-                    strokeDashoffset={2 * Math.PI * 20 * (1 - zipping.percent / 100)} />
+                    strokeDashoffset={preparing.percent == null ? 2 * Math.PI * 20 * 0.8 : 2 * Math.PI * 20 * (1 - preparing.percent / 100)} />
                 </svg>
                 <span className="zipping-icon">📦</span>
               </div>
-              <p className="zipping-label">{zipping.label}</p>
-              <div className="zipping-bar-track">
-                <div className="zipping-bar-fill" style={{ width: `${zipping.percent}%` }} />
-              </div>
+              <p className="zipping-label">{preparing.label}</p>
+              {preparing.percent != null && (
+                <div className="zipping-bar-track">
+                  <div className="zipping-bar-fill" style={{ width: `${preparing.percent}%` }} />
+                </div>
+              )}
+              {preparing.cancellable && (
+                <button className="zipping-cancel-btn" onClick={cancelScan}>Cancel</button>
+              )}
             </div>
           </div>
         )}
 
         <div className="file-list">
-          {/* Zipped folder items */}
+          {/* Folders */}
           {folderFiles.map(f => (
             <FileItem key={f.id} file={f} onRemove={removeFile} />
           ))}
