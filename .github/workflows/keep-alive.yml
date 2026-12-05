@@ -1,0 +1,19 @@
+name: Keep Render Server Alive 24/7
+
+on:
+  schedule:
+    - cron: '*/10 * * * *'
+  workflow_dispatch:
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Ping BlazeShare
+        env:
+          RENDER_URL: ${{ vars.RENDER_URL }}
+        run: |
+          TARGET="${RENDER_URL:-https://blazeshare.onrender.com}"
+          echo "Pinging $TARGET"
+          curl -fsS --max-time 60 "$TARGET" > /dev/null
+          echo "OK"
